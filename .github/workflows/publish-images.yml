@@ -59,7 +59,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: false
 
       - name: Update deploy/prod image tags
         run: |
@@ -70,6 +70,8 @@ jobs:
           sed -i -E "/name: ghcr\.io\/openstaticfish\/microservices\/lightpanda-mcp/{n;s/newTag: .*/newTag: ${GITHUB_SHA}/;}" deploy/prod/kustomization.yaml
 
       - name: Commit production image tag update
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if git diff --quiet -- deploy/prod/kustomization.yaml; then
@@ -77,8 +79,16 @@ jobs:
             exit 0
           fi
 
-          git config user.name github-actions[bot]
-          git config user.email github-actions[bot]@users.noreply.github.com
-          git add deploy/prod/kustomization.yaml
-          git commit -m "chore: update production image tags [skip ci]"
-          git push
+          path=deploy/prod/kustomization.yaml
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" \
+            --arg head "$(git rev-parse HEAD)" --arg path "$path" --arg contents "$(base64 -w0 "$path")" \
+            '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid signature { isValid } } } }",
+              variables: {input: {
+                branch: {repositoryNameWithOwner: $repository, branchName: $branch},
+                expectedHeadOid: $head,
+                message: {headline: "chore: update production image tags [skip ci]"},
+                fileChanges: {additions: [{path: $path, contents: $contents}]}
+              }}
+            }' | gh api graphql --input - --jq '.data.createCommitOnBranch.commit | select(.signature.isValid) | .oid' \
+            | grep -E '^[0-9a-f]{40}$'
